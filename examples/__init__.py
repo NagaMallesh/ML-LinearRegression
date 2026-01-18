@@ -1,0 +1,1 @@
+"""Examples package containing demo scripts and benchmarks."""
