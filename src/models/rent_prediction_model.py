@@ -10,8 +10,14 @@ from .linear_regression import LinearRegression
 class RentPredictionModel:
     def __init__(self):
         self.model = None
+        # For backward compatibility, keep single feature attributes
         self.bedrooms = None
         self.rent = None
+        
+        # New multi-feature attributes
+        self.features = None  # Will store all feature data
+        self.feature_names = ['bedrooms', 'size_sqft', 'location_score', 'amenities', 'furnished']
+        self.use_multi_features = False  # Flag to determine single vs multi feature mode
         
         # Train/test split data
         self.x_train = None
@@ -35,37 +41,66 @@ class RentPredictionModel:
             print("Options:")
             print("1. Enter data manually")
             print("2. Load from CSV file")
-            print("3. Use default sample data")
+            print("3. Use default sample data (single-feature: bedrooms only)")
+            print("4. Use multi-feature CSV data (5 features)")
             
-            choice = input("Choose option (1/2/3): ").strip()
+            choice = input("Choose option (1/2/3/4): ").strip()
             
             if choice == '2':
                 csv_path = input("Enter CSV file path: ").strip()
                 self._load_from_csv(csv_path)
             elif choice == '3':
                 self._load_default_data()
+            elif choice == '4':
+                print("Loading multi-feature sample data...")
+                self._load_from_csv('data/sample_data.csv')
             else:
                 self._load_manual_input()
                 
         except (ValueError, IndexError, KeyboardInterrupt) as e:
             print(f"Input error: {e}")
-            print("Using default sample data...")
-            self._load_default_data()
+            print("Using multi-feature CSV data as fallback...")
+            try:
+                self._load_from_csv('data/sample_data.csv')
+            except:
+                print("CSV fallback failed. Using default single-feature data...")
+                self._load_default_data()
     
     def _load_from_csv(self, csv_path):
-        """Load data from CSV file with columns: bedrooms, rent"""
+        """Load data from CSV file. Auto-detects single feature (bedrooms, rent) or multi-feature format."""
         try:
+            # First, try to read with pandas-like approach to handle headers
+            with open(csv_path, 'r') as f:
+                header = f.readline().strip().split(',')
+            
+            # Load data
             data = np.loadtxt(csv_path, delimiter=',', skiprows=1)  # Skip header
-            if data.shape[1] != 2:
-                raise ValueError("CSV must have exactly 2 columns: bedrooms, rent")
             
-            self.bedrooms = data[:, 0]
-            self.rent = data[:, 1]
-            
-            if len(self.bedrooms) == 0:
+            if len(data) == 0:
                 raise ValueError("CSV file is empty")
                 
-            print(f"Loaded {len(self.bedrooms)} data points from CSV successfully!")
+            # Determine format based on number of columns
+            if data.shape[1] == 2:
+                # Legacy format: bedrooms, rent
+                self.use_multi_features = False
+                self.bedrooms = data[:, 0]
+                self.rent = data[:, 1]
+                print(f"Loaded {len(self.bedrooms)} data points (single feature: bedrooms) from CSV")
+                
+            elif data.shape[1] == 6:
+                # New multi-feature format: bedrooms, size_sqft, location_score, amenities, furnished, rent
+                self.use_multi_features = True
+                self.features = data[:, :-1]  # All columns except last (rent)
+                self.rent = data[:, -1]       # Last column is rent
+                
+                # Also store bedrooms for backward compatibility
+                self.bedrooms = data[:, 0]
+                
+                print(f"Loaded {len(self.rent)} data points (multi-feature) from CSV")
+                print(f"Features: {', '.join(self.feature_names)}")
+                
+            else:
+                raise ValueError(f"CSV must have 2 columns (bedrooms, rent) or 6 columns ({', '.join(self.feature_names)}, rent)")
             
         except Exception as e:
             raise ValueError(f"Error reading CSV file: {e}")
@@ -77,14 +112,14 @@ class RentPredictionModel:
             test_size (float): Proportion of data for testing (default 0.2 = 20%)
             random_state (int): Random seed for reproducible splits
         """
-        if self.bedrooms is None or self.rent is None:
+        if self.rent is None:
             raise ValueError("No data loaded. Call load_data() first.")
         
         # Set random seed for reproducibility
         np.random.seed(random_state)
         
         # Create shuffled indices
-        n_samples = len(self.bedrooms)
+        n_samples = len(self.rent)
         indices = np.random.permutation(n_samples)
         
         # Calculate split point
@@ -95,17 +130,22 @@ class RentPredictionModel:
         train_idx = indices[:train_samples]
         test_idx = indices[train_samples:]
         
-        # Split data
-        self.x_train = self.bedrooms[train_idx]
-        self.y_train = self.rent[train_idx]
-        self.x_test = self.bedrooms[test_idx]
-        self.y_test = self.rent[test_idx]
+        # Split data based on feature mode
+        if self.use_multi_features:
+            self.x_train = self.features[train_idx]
+            self.x_test = self.features[test_idx]
+            feature_desc = f"{self.features.shape[1]} features"
+        else:
+            self.x_train = self.bedrooms[train_idx]
+            self.x_test = self.bedrooms[test_idx]
+            feature_desc = "bedrooms"
         
+        self.y_train = self.rent[train_idx]
+        self.y_test = self.rent[test_idx]
         self.test_size = test_size
         
         print(f"Data split: {len(self.x_train)} training samples, {len(self.x_test)} test samples")
-        print(f"Training data - Bedrooms range: {self.x_train.min():.1f} to {self.x_train.max():.1f}")
-        print(f"Test data - Bedrooms range: {self.x_test.min():.1f} to {self.x_test.max():.1f}")
+        print(f"Using {feature_desc} as input features")
     
     def _load_manual_input(self):
         """Load data from manual user input"""
@@ -153,7 +193,7 @@ class RentPredictionModel:
         Args:
             use_split (bool): If True, use train/test split for evaluation
         """
-        if self.bedrooms is None or self.rent is None:
+        if self.rent is None:
             self.load_data()
         
         if use_split and (self.x_train is None or self.y_train is None):
@@ -168,10 +208,24 @@ class RentPredictionModel:
             training_x, training_y = self.x_train, self.y_train
             print(f"Training on {len(training_x)} samples...")
         else:
-            training_x, training_y = self.bedrooms, self.rent
+            if self.use_multi_features:
+                training_x = self.features
+            else:
+                training_x = self.bedrooms
+            training_y = self.rent
             print(f"Training on all {len(training_x)} samples...")
         
-        costs = self.model.fit(training_x, training_y, learning_rate=0.01, n_iterations=1000)
+        # Adjust parameters for multi-feature models
+        if self.use_multi_features:
+            learning_rate = 0.001    # Better learning rate for multiple features
+            n_iterations = 5000      # More iterations for convergence
+        else:
+            learning_rate = 0.01     # Original learning rate for single feature
+            n_iterations = 1000
+            
+        costs = self.model.fit(training_x, training_y, 
+                              learning_rate=learning_rate, 
+                              n_iterations=n_iterations)
         
         # Evaluate model performance
         print(f"\nModel Performance:")
@@ -198,29 +252,92 @@ class RentPredictionModel:
         
         return costs
         
-    def predict_rent(self, num_bedrooms):
-        """Predict rent for given number of bedrooms."""
+    def predict_rent(self, features_input, verbose=True):
+        """Predict rent for given features.
+        
+        Args:
+            features_input: For single feature models - number of bedrooms (float)
+                           For multi-feature models - list/array [bedrooms, size_sqft, location_score, amenities, furnished]
+            verbose: Whether to print prediction results (default True)
+        """
         if self.model is None:
             raise ValueError("Model not trained. Call train_model() first.")
         
-        prediction = self.model.predict_single(num_bedrooms)
-        print(f"Predicted rent for {num_bedrooms} bedroom(s): ${prediction:.2f}")
+        # Handle input based on model type
+        if self.use_multi_features:
+            if isinstance(features_input, (int, float)):
+                # If only bedrooms provided for multi-feature model, prompt for all features
+                if verbose:
+                    print("Multi-feature model requires all features:")
+                    print("Please provide: [bedrooms, size_sqft, location_score, amenities, furnished]")
+                return None
+            
+            features_input = np.array(features_input)
+            if len(features_input) != 5:
+                raise ValueError("Multi-feature model requires 5 features: bedrooms, size_sqft, location_score, amenities, furnished")
+                
+            prediction = self.model.predict_single(features_input)
+            if verbose:
+                print(f"Predicted rent for features {features_input}: ${prediction:.2f}")
+            
+        else:
+            # Single feature model (backward compatibility)
+            if isinstance(features_input, (list, np.ndarray)) and len(features_input) > 1:
+                if verbose:
+                    print("Single-feature model only uses bedrooms. Using first value.")
+                features_input = features_input[0]
+                
+            prediction = self.model.predict_single(features_input)
+            if verbose:
+                print(f"Predicted rent for {features_input} bedroom(s): ${prediction:.2f}")
+            
+        return prediction
+            
         return prediction
         
     def interactive_prediction(self):
         """Interactive prediction interface."""
         print("\n--- Rent Prediction ---")
+        
+        if self.use_multi_features:
+            print("Multi-feature model requires:")
+            print("1. Number of bedrooms")
+            print("2. Size in square feet")
+            print("3. Location score (1-10)")
+            print("4. Number of amenities")
+            print("5. Furnished (0=No, 1=Yes)")
+            print()
+            
         while True:
             try:
-                bedrooms = input("Enter number of bedrooms (or 'quit' to exit): ")
-                if bedrooms.lower() == 'quit':
-                    break
+                if self.use_multi_features:
+                    print("Enter features (comma-separated) or 'quit' to exit:")
+                    user_input = input("bedrooms, sqft, location_score, amenities, furnished: ")
                     
-                bedrooms = float(bedrooms)
-                self.predict_rent(bedrooms)
-                
+                    if user_input.lower() == 'quit':
+                        break
+                        
+                    features = [float(x.strip()) for x in user_input.split(',')]
+                    if len(features) != 5:
+                        print("Please provide exactly 5 values.")
+                        continue
+                        
+                    self.predict_rent(features)
+                    
+                else:
+                    # Single feature mode
+                    bedrooms = input("Enter number of bedrooms (or 'quit' to exit): ")
+                    if bedrooms.lower() == 'quit':
+                        break
+                        
+                    bedrooms = float(bedrooms)
+                    self.predict_rent(bedrooms)
+                    
             except ValueError:
-                print("Please enter a valid number.")
+                print("Please enter valid numbers.")
+            except KeyboardInterrupt:
+                print("\nExiting...")
+                break
                 
     def plot_results(self, show_split=True):
         """Plot training data, test data, and regression line.
@@ -327,25 +444,38 @@ class RentPredictionModel:
         
     def run_complete_analysis(self):
         """Run complete model training and analysis."""
-        print("=== Leasing Rent Prediction Model ===\n")
+        print("=== Advanced Rent Prediction Model ===")
+        print("Supports both single-feature (bedrooms only) and multi-feature models\n")
         
         # Load data and train model
         self.load_data()
         costs = self.train_model()
         
         # Show model equation
-        print(f"\nModel Equation: Rent = {self.model.coefficients:.2f} * Bedrooms + {self.model.intercept:.2f}")
+        model_info = self.model.get_model_info()
+        print(f"\nModel Equation: {model_info['equation']}")
+        
+        if self.use_multi_features:
+            print("\nFeature Coefficients:")
+            for i, (feature_name, coeff) in enumerate(zip(self.feature_names, self.model.coefficients)):
+                print(f"  {feature_name}: {coeff:.4f}")
         
         # Interactive predictions
         self.interactive_prediction()
         
-        # Plot results
-        self.plot_results()
+        # Plot results (simplified for multi-feature)
+        if not self.use_multi_features:
+            self.plot_results()
+        else:
+            print("\nNote: Plotting is simplified for multi-feature models.")
+            print("Consider using dimensionality reduction techniques for visualization.")
         
         # Optionally save the model
         save_choice = input("\nSave trained model? (y/n): ").strip().lower()
         if save_choice == 'y':
-            filename = input("Enter filename (without extension): ").strip() or "rent_model"
+            model_type = "multi" if self.use_multi_features else "single"
+            filename = input(f"Enter filename (without extension) [default: rent_model_{model_type}]: ").strip() 
+            filename = filename or f"rent_model_{model_type}"
             self.save_model(f"{filename}.pkl")
     
     def save_model(self, filepath):
